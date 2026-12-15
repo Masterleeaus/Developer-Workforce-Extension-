@@ -19,11 +19,17 @@ export async function sendPrompt(text){
  el.focus();if(el.tagName==="TEXTAREA"){el.value=text;el.dispatchEvent(new Event("input",{bubbles:true}))}else{document.execCommand("insertText",false,text);el.dispatchEvent(new InputEvent("input",{bubbles:true,inputType:"insertText",data:text}))}
  const inserted=String(el.value??el.innerText??"").trim();if(!inserted||!inserted.includes(String(text).slice(0,120)))return false;
  const b=document.querySelector('[data-testid="send-button"],button[aria-label*="Send" i],button[aria-label*="Queue" i]');
- if(b&&!b.disabled)b.click();else el.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));
- await new Promise(resolve=>setTimeout(resolve,250));
- const after=readUsers(),composer=document.querySelector('#prompt-textarea,[contenteditable="true"][data-lexical-editor="true"],textarea');
- const accepted=Number(after.count||0)>Number(before.count||0)||String(after.lastText||"").includes(String(text).slice(0,120))||!String(composer?.value??composer?.innerText??"").trim();
- if(accepted)return true;
+ if(b&&!b.disabled&&b.getAttribute?.("aria-disabled")!=="true"){
+  b.click();
+  for(let n=0;n<20;n++){
+   const after=readUsers();
+   if(after.count>before.count&&String(after.lastText).trim()===String(text).trim())return true;
+   await new Promise(resolve=>setTimeout(resolve,250));
+  }
+  // A click may have been accepted even if the DOM acknowledgement is absent.
+  throw Object.assign(new Error("Submission clicked but no matching user message observed"),{code:"SEND_UNCERTAIN"});
+ }
+ const composer=document.querySelector('#prompt-textarea,[contenteditable="true"][data-lexical-editor="true"],textarea');
  if(composer&&String(composer.value??composer.innerText??"").trim()===String(text).trim()){
   composer.focus();if(composer.tagName==="TEXTAREA")composer.value="";else composer.textContent="";
   composer.dispatchEvent(new Event("input",{bubbles:true}));
