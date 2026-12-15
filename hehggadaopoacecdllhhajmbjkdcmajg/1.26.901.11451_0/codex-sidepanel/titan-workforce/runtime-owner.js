@@ -74,10 +74,13 @@ export class TitanRuntimeOwner{
   if(this.tickPromise)return this.tickPromise;
   this.tickPromise=(async()=>{
    const api=await this.ensure();
-   await api.liveChat.tick();
-   await api.singleTabTasks?.tick?.();
-   await this.ensureSingleTabAlarm(api);
-   await api.lifecycle?.run?.();
+   const stages=[["workforce",()=>api.liveChat.tick()],["single-tab",()=>api.singleTabTasks?.tick?.()],["single-tab-alarm",()=>this.ensureSingleTabAlarm(api)],["maintenance",()=>api.lifecycle?.run?.()]];
+   for(const [stage,run] of stages){
+    try{await run()}catch(error){
+     const events=Array.isArray(api.state.runtimeFailures)?api.state.runtimeFailures:[];
+     api.state.runtimeFailures=[...events,{at:Date.now(),stage,code:String(error?.code||"RUNTIME_FAILURE").slice(0,80)}].slice(-100);
+    }
+   }
    await api.save();
    const snapshot=this.snapshot(api);
    this.notify?.({type:"tick",reason,snapshot});
