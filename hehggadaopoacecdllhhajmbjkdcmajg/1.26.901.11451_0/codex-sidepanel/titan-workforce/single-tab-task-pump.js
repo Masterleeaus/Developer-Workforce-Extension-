@@ -34,7 +34,11 @@ export function initialSingleTabTaskState(){
     retryLog:[],
     lastProbeSummary:null,
     diagnosticReport:null,
-    history:[]
+    history:[],
+    timeline:[],
+    lastTickStartedAt:null,
+    lastTickFinishedAt:null,
+    lastOutcome:null
   };
 }
 
@@ -103,6 +107,13 @@ export class TitanSingleTabTaskPump{
     this.save=save;this.audit=audit;this.clock=clock;this.ticking=false;
   }
   status(){return clone(this.state)}
+  trace(event,details={}){
+    const s=this.state;
+    const row={at:this.clock(),event,phase:s.phase,index:s.currentIndex,enabled:!!s.enabled,nextRunAt:s.nextRunAt??null,retryPasses:s.retryPasses||0,...details};
+    s.timeline=[...(Array.isArray(s.timeline)?s.timeline:[]),row].slice(-200);
+    s.lastOutcome=row;
+    return row;
+  }
   async bind(conversation,{intervalMinutes=this.state.intervalMinutes}={}){
     if(this.state.enabled)throw new Error("Pause the single-tab runner before rebinding its conversation");
     if(!conversation?.key||!Number.isSafeInteger(conversation.tabId))throw new Error("A ChatGPT conversation tab identity is required");
@@ -122,7 +133,9 @@ export class TitanSingleTabTaskPump{
     if(!this.state.conversation)throw new Error("Bind one ChatGPT conversation before starting");
     const interval=Math.max(1,Math.min(1440,Math.round(Number(intervalMinutes)||SINGLE_TAB_TASK_DEFAULTS.intervalMinutes)));
     await this.conversationService.assertConversation(this.state.conversation);
+    if(["send_uncertain","plan_send_uncertain","plan_invalid","conversation_lost","batch_dispatched"].includes(this.state.phase))throw new Error("Runner requires explicit reconciliation or a fresh binding before restart: "+this.state.phase);
     this.state.enabled=true;this.state.intervalMinutes=interval;
+    this.trace("started");
     this.state.nextRunAt=this.clock()+interval*60000;this.state.lastError=null;
     if(this.state.phase==="unbound")this.state.phase="watching";
     this.audit("single-tab-task-pump-started",{key:this.state.conversation.key,intervalMinutes:interval});
@@ -131,6 +144,7 @@ export class TitanSingleTabTaskPump{
   }
   async pause(reason="manual"){
     this.state.enabled=false;this.state.nextRunAt=null;
+    this.trace("paused");
     this.audit("single-tab-task-pump-paused",{reason,phase:this.state.phase,currentIndex:this.state.currentIndex});
     await this.save();return this.status();
   }
@@ -144,6 +158,8 @@ export class TitanSingleTabTaskPump{
     const now=this.clock();
     if(this.state.nextRunAt&&now<this.state.nextRunAt)return {action:"idle",reason:"NOT_DUE",nextRunAt:this.state.nextRunAt};
     this.ticking=true;
+    this.state.lastTickStartedAt=now;
+    this.trace("tick-start",{scheduledAt:this.state.nextRunAt??null,lagMs:Math.max(0,now-Number(this.state.nextRunAt||now))});
     try{
       const conversation=this.state.conversation;
       await this.conversationService.assertConversation(conversation);
@@ -151,16 +167,26 @@ export class TitanSingleTabTaskPump{
       this.state.lastCheckAt=now;
       this.state.lastProbeSummary=summarizeProbe(observation,now);
       this.state.nextRunAt=now+(this.state.retryPending?this.state.retryIntervalMinutes:this.state.intervalMinutes)*60000;
-      if(observation?.generating&&this.state.phase==="awaiting_plan"){await this.save();return {action:"waiting",reason:"PLAN_RESPONSE_STILL_GENERATING"}}
+      if(observation?.generating&&["awaiting_plan","waiting_delivery","retry_wait","watching"].includes(this.state.phase)){
+        this.trace("deferred",{reason:"CONVERSATION_BUSY",probe:clone(this.state.lastProbeSummary)});
+        return {action:"waiting",reason:"CONVERSATION_BUSY"};
+      }
+      if(this.state.phase==="plan_send_uncertain"||this.state.phase==="send_uncertain"){
+        this.state.enabled=false;this.state.nextRunAt=null;
+        this.trace("reconciliation-required",{reason:"INTERRUPTED_SUBMISSION"});
+        return {action:"paused-for-review",reason:"INTERRUPTED_SUBMISSION"};
+      }
       let action={action:"checked",phase:this.state.phase};
       if(this.state.retryPending&&now>=Number(this.state.retryNextAt||0))action=await this.dispatchNext(observation,now);
       else if(this.state.phase==="awaiting_plan")action=this.acceptPlan(observation,now);
       else if(this.state.phase==="waiting_delivery"&&now>=Number(this.state.nextDeliveryAt||0))action=await this.dispatchNext(observation,now);
       else if(this.state.phase==="watching")action=await this.detectTask(observation,now);
       if(!["subtask-attempted-unconfirmed","retry-scheduled","sleep-and-diagnostic"].includes(action.action))this.state.lastError=null;
+      this.trace("tick-outcome",{action:action.action,reason:action.reason||null});
       await this.save();
       return action;
     }catch(error){
+      this.trace("tick-error",{code:String(error?.code||"TASK_PUMP_ERROR").slice(0,80)});
       if(this.state.retryPending){
         const action=await this.recordRetryFailure(error,now,"bridge_or_probe");
         await this.save();
@@ -180,7 +206,10 @@ export class TitanSingleTabTaskPump{
       await this.save();
       this.audit("single-tab-task-pump-error",{code:this.state.lastError.code,message:this.state.lastError.message});
       return {action:"error",...clone(this.state.lastError)};
-    }finally{this.ticking=false}
+    }finally{
+      this.state.lastTickFinishedAt=this.clock();
+      try{await this.save()}finally{this.ticking=false}
+    }
   }
   async detectTask(observation,now){
     const text=String(observation?.lastUserText||"").trim();
@@ -192,7 +221,7 @@ export class TitanSingleTabTaskPump{
     this.state.sourceUserFingerprint=key;
     this.state.lastSeenUserFingerprint=key;
     this.state.baselineAssistantCount=Number(observation?.assistantCount||0);
-    this.state.phase="awaiting_plan";
+    this.state.phase="plan_send_uncertain";
     const prompt=[
       "TITAN SINGLE-TAB TASK PLAN",
       "Break the original task below into exactly 10 ordered, independently verifiable subtasks.",
@@ -202,8 +231,10 @@ export class TitanSingleTabTaskPump{
       "ORIGINAL TASK:",
       this.state.missionText
     ].join("\n");
+    await this.save();
     try{
-      await this.conversationService.send({conversation:this.state.conversation,instruction:prompt,idempotencyKey:`${key}/plan`});
+      const receipt=await this.conversationService.send({conversation:this.state.conversation,instruction:prompt,idempotencyKey:`${key}/plan`});
+      if(receipt?.ok!==true)throw Object.assign(new Error("Plan submission unconfirmed"),{code:"SEND_UNCERTAIN"});
     }catch(error){
       this.state.enabled=false;
       this.state.phase="plan_send_uncertain";
@@ -213,6 +244,7 @@ export class TitanSingleTabTaskPump{
       this.audit("single-tab-plan-send-uncertain",{conversationKey:this.state.conversation.key});
       return {action:"paused-for-review",reason:"SEND_UNCERTAIN"};
     }
+    this.state.phase="awaiting_plan";
     this.state.lastSeenUserFingerprint=fingerprint(prompt);
     this.state.lastActionAt=now;
     this.audit("single-tab-task-plan-requested",{conversationKey:this.state.conversation.key,userTaskFingerprint:key});
@@ -248,11 +280,18 @@ export class TitanSingleTabTaskPump{
       "Work only on this subtask in the current repository/conversation context. Do not start another subtask.",
       "Use the existing conversation context, including work and responses already present. At the end, report what changed, evidence/checks, whether the done condition is met, and any blocker."
     ].join("\n");
+    if(task.status==="send_attempted"){
+      if(String(observation?.lastUserText||"").includes(marker))return this.acceptTaskSubmission(task,number,now,true);
+      this.state.phase="send_uncertain";this.state.enabled=false;this.state.nextRunAt=null;
+      this.trace("reconciliation-required",{reason:"INTERRUPTED_SUBMISSION",subtaskId:task.id});
+      return {action:"paused-for-review",reason:"INTERRUPTED_SUBMISSION"};
+    }
     task.status="send_attempted";task.dispatchedAt=now;this.state.lastActionAt=now;
+    this.trace("submission-start",{subtaskId:task.id});
     await this.save();
     try{
       const result=await this.conversationService.send({conversation:this.state.conversation,instruction:prompt,idempotencyKey:runKey});
-      if(result?.ok===false)throw Object.assign(new Error("Visible ChatGPT UI did not accept the prompt"),{code:"PANEL_SEND_UNCONFIRMED"});
+      if(result?.ok!==true)throw Object.assign(new Error("Visible ChatGPT UI did not accept the prompt"),{code:"PANEL_SEND_UNCONFIRMED"});
       return this.acceptTaskSubmission(task,number,now,false);
     }catch(error){
       task.status="retry_pending";
@@ -275,6 +314,8 @@ export class TitanSingleTabTaskPump{
     this.state.phase=this.state.currentIndex>=this.state.subtasks.length?"batch_dispatched":"waiting_delivery";
     this.state.nextDeliveryAt=this.state.phase==="waiting_delivery"?now+this.state.intervalMinutes*60000:null;
     this.state.nextRunAt=this.state.phase==="waiting_delivery"?this.state.nextDeliveryAt:now+this.state.intervalMinutes*60000;
+    if(this.state.phase==="batch_dispatched"){this.state.enabled=false;this.state.nextRunAt=null;}
+    this.trace("submission-confirmed",{subtaskId:task.id,recovered});
     this.state.lastError=null;
     this.audit("single-tab-subtask-submitted",{subtaskId:task.id,number,recovered,conversationKey:this.state.conversation.key});
     await this.save();
@@ -318,13 +359,12 @@ export class TitanSingleTabTaskPump{
       sleep:{attempted:false,success:false,reason:"TAB_DISCARD_NOT_ATTEMPTED"}
     };
     Object.assign(report,analyzeSingleTabDiagnostic(report));
-    this.state.enabled=false;this.state.retryPending=false;this.state.retryNextAt=null;this.state.nextRunAt=null;this.state.phase="sleep_after_retry_failures";this.state.diagnosticReport=report;
+    this.state.enabled=false;this.state.retryPending=false;this.state.retryNextAt=null;this.state.nextRunAt=null;this.state.phase="send_uncertain";this.state.diagnosticReport=report;
     await this.save();
-    try{
-      const sleep=await this.conversationService.sleepTab?.(this.state.conversation);
-      report.sleep=sleep||{attempted:false,success:false,reason:"TAB_SLEEP_ADAPTER_UNAVAILABLE"};
-    }catch(error){report.sleep={attempted:true,success:false,reason:String(error?.message||error)}}
-    report.sleepNote=report.sleep.success?"Bound tab discarded from memory; it reloads when opened.":report.sleep.reason==="ACTIVE_TAB_CANNOT_BE_DISCARDED"?"Chrome does not allow discarding the active tab. Runner is parked; switch away before manually sleeping the tab.":"Runner is parked, but Chrome did not discard the bound tab.";
+    report.sleep={attempted:false,success:false,reason:"TAB_PRESERVED_FOR_RECONCILIATION"};
+    report.sleepNote="Runner parked after bounded failures; conversation preserved for reconciliation.";
+    this.trace("retry-exhausted",{code:String(failure.code||"RETRY_FAILED").slice(0,80)});
+    report.timeline=clone(this.state.timeline);
     this.state.diagnosticReport=report;this.state.lastError={code:"RETRIES_EXHAUSTED",message:report.sleepNote,at:now};
     this.audit("single-tab-task-retries-exhausted",{subtaskId:currentTask?.id||null,diagnostic:report.classification,sleep:report.sleep});
     await this.save();
