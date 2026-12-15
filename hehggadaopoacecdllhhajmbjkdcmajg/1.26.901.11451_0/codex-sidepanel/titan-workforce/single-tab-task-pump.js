@@ -181,7 +181,7 @@ export class TitanSingleTabTaskPump{
       else if(this.state.phase==="awaiting_plan")action=this.acceptPlan(observation,now);
       else if(this.state.phase==="waiting_delivery"&&now>=Number(this.state.nextDeliveryAt||0))action=await this.dispatchNext(observation,now);
       else if(this.state.phase==="watching")action=await this.detectTask(observation,now);
-      if(!["subtask-attempted-unconfirmed","retry-scheduled","sleep-and-diagnostic"].includes(action.action))this.state.lastError=null;
+      if(!["subtask-attempted-unconfirmed","retry-scheduled","sleep-and-diagnostic","paused-for-review"].includes(action.action))this.state.lastError=null;
       this.trace("tick-outcome",{action:action.action,reason:action.reason||null});
       await this.save();
       return action;
@@ -262,12 +262,12 @@ export class TitanSingleTabTaskPump{
   }
   async dispatchNext(observation,now){
     const task=this.state.subtasks[this.state.retryPending?this.state.retryTaskIndex:this.state.currentIndex];
-    if(!task){this.state.phase="batch_dispatched";this.state.nextDeliveryAt=null;return {action:"batch-dispatched",count:this.state.subtasks.length}}
+    if(!task){this.state.phase="batch_dispatched";this.state.enabled=false;this.state.nextRunAt=null;this.state.nextDeliveryAt=null;return {action:"batch-dispatched",count:this.state.subtasks.length}}
     const retrying=!!this.state.retryPending;
     const number=(this.state.retryPending?this.state.retryTaskIndex:this.state.currentIndex)+1;
     const runKey=`${this.state.sourceUserFingerprint}/${task.id}`;
     const marker=`SEND KEY: ${runKey}`;
-    if(retrying&&String(observation?.lastUserText||"").includes(marker)){
+    if((retrying||task.status==="send_attempted")&&String(observation?.lastUserText||"").includes(marker)){
       return this.acceptTaskSubmission(task,number,now,true);
     }
     const prompt=[
@@ -294,6 +294,12 @@ export class TitanSingleTabTaskPump{
       if(result?.ok!==true)throw Object.assign(new Error("Visible ChatGPT UI did not accept the prompt"),{code:"PANEL_SEND_UNCONFIRMED"});
       return this.acceptTaskSubmission(task,number,now,false);
     }catch(error){
+      if(error?.code==="SEND_UNCERTAIN"||error?.code==="PANEL_CONVERSATION_UNAVAILABLE"||error?.code==="PANEL_BRIDGE_ERROR"){
+        this.state.enabled=false;this.state.phase="send_uncertain";this.state.nextRunAt=null;
+        this.state.lastError={code:"SEND_UNCERTAIN",message:"Submission outcome cannot be established; reconcile before resending.",at:now};
+        this.trace("reconciliation-required",{reason:"SEND_UNCERTAIN",subtaskId:task.id});
+        await this.save();return {action:"paused-for-review",reason:"SEND_UNCERTAIN"};
+      }
       task.status="retry_pending";
       task.sendError={code:error?.code||"SEND_UNCONFIRMED",message:String(error?.message||error),at:now};
       this.state.lastError={...task.sendError,subtaskId:task.id};
