@@ -9,6 +9,7 @@ let lastDiagnostics=null;
 let lastPreflight=null;
 let lastExtensionDiagnostics=null;
 let lastUiError=null;
+let lastRunnerNotice=null;
 
 const clone=v=>v==null?v:JSON.parse(JSON.stringify(v));
 const esc=v=>String(v??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
@@ -30,6 +31,17 @@ async function command(action,payload={}){
  if(response.snapshot)snapshot=response.snapshot;
  render();
  return response;
+}
+async function downloadRunnerDiagnostics(){
+ const response=await command("singleTabDiagnosticExport");
+ if(response.result?.schemaVersion!==1)throw new Error("Runner diagnostic export unavailable");
+ const url=URL.createObjectURL(new Blob([JSON.stringify(response.result,null,2)+"\n"],{type:"application/json"}));
+ try{
+  const link=document.createElement("a");
+  link.href=url;link.download="titan-runner-diagnostics-"+new Date().toISOString().replace(/[:.]/g,"-")+".json";
+  document.body.appendChild(link);
+  try{link.click()}finally{link.remove()}
+ }finally{setTimeout(()=>URL.revokeObjectURL(url),1000)}
 }
 async function refresh(){
  try{
@@ -257,15 +269,16 @@ function renderSingleTabTaskControl(){
   <div class="muted">Bind the active browser tab and press <b>Start</b>. Then choose <b>Use ChatGPT</b> and give the task in this extension's ChatGPT conversation. Keep this side panel open while the timed runner is active.</div>
   <div class="binding">
    <label for="tdw-single-tab-interval">Interval (minutes)</label><input id="tdw-single-tab-interval" type="number" min="1" max="1440" value="${esc(task.intervalMinutes||10)}" style="width:72px">
-   <button data-action="single-tab-bind">Bind active tab</button><button data-action="single-tab-start">${task.enabled?"Restart cadence":"Start"}</button><button data-action="single-tab-pause">Pause</button><button data-action="single-tab-clear">Clear</button>
+   <button data-action="single-tab-bind">Bind active tab</button><button data-action="single-tab-start">${task.enabled?"Restart cadence":"Start"}</button><button data-action="single-tab-pause">Pause</button><button data-action="single-tab-clear">Clear</button><button data-action="single-tab-export">Download diagnostics</button>${!task.enabled&&["send_uncertain","sleep_after_retry_failures"].includes(task.phase)?`<button data-action="single-tab-reconcile">Check delivered prompt</button>`:""}
   </div>
   <div class="muted">Bound tab: ${esc(bound?.title||bound?.key||"none")} · next check: ${esc(fmtTime(task.nextRunAt))} · last check: ${esc(fmtTime(task.lastCheckAt))}</div>
-  <div class="muted">On an unconfirmed subtask send, retry every ${esc(task.retryIntervalMinutes||5)} minutes; after ${esc(task.maxRetryPasses||5)} failed retries the runner parks and creates diagnostics. Chrome can discard only an inactive tab.</div>
+  <div class="muted">Known unsuccessful sends retry every ${esc(task.retryIntervalMinutes||5)} minutes. Busy conversations do not consume retries. Uncertain delivery pauses for reconciliation; the bound tab is preserved.</div>
   ${task.retryPending?`<div class="result bad"><b>Retrying ${esc(task.retryTaskIndex!=null?"S"+(task.retryTaskIndex+1):"")}</b> · failed retry passes ${esc(task.retryPasses||0)}/${esc(task.maxRetryPasses||5)} · next retry ${esc(fmtTime(task.retryNextAt))}</div>`:""}
   <div class="mission-list">${rows||"<span class=\"muted\">No 10-step plan yet.</span>"}</div>
   <details><summary><b>Runner flight recorder</b> · ${task.timeline?.length||0} events</summary><pre style="white-space:pre-wrap;max-height:300px;overflow:auto">${esc(JSON.stringify({phase:task.phase,enabled:task.enabled,currentIndex:task.currentIndex,nextRunAt:task.nextRunAt,lastTickStartedAt:task.lastTickStartedAt,lastTickFinishedAt:task.lastTickFinishedAt,lastOutcome:task.lastOutcome,timeline:task.timeline||[],runtimeFailures:snapshot?.state?.runtimeFailures||[]},null,2))}</pre></details>
+  ${lastRunnerNotice?`<div role="status" class="muted">${esc(lastRunnerNotice)}</div>`:""}
   ${task.lastError?`<div class="result bad">${esc(task.lastError.code||"Error")}: ${esc(task.lastError.message||"")}</div>`:""}
-  ${task.diagnosticReport?`<details open><summary><b>Send diagnostic</b> · ${esc(task.diagnosticReport.classification||"report ready")}</summary><div><b>Likely cause:</b> ${esc(task.diagnosticReport.likelyCause||"")}</div><div><b>Sleep result:</b> ${esc(task.diagnosticReport.sleepNote||task.diagnosticReport.sleep?.reason||"")}</div><div><b>Suggested checks:</b> ${(task.diagnosticReport.nextSteps||[]).map(esc).join(" · ")}</div><pre style="white-space:pre-wrap;max-height:280px;overflow:auto">${esc(JSON.stringify(task.diagnosticReport,null,2))}</pre></details>`:""}
+  ${task.diagnosticReport?`<details open><summary><b>Send diagnostic</b> · ${esc(task.diagnosticReport.classification||"report ready")}</summary><div><b>Likely cause:</b> ${esc(task.diagnosticReport.likelyCause||"")}</div><div><b>Recovery status:</b> ${esc(task.diagnosticReport.sleepNote||task.diagnosticReport.sleep?.reason||"")}</div><div><b>Suggested checks:</b> ${(task.diagnosticReport.nextSteps||[]).map(esc).join(" · ")}</div><pre style="white-space:pre-wrap;max-height:280px;overflow:auto">${esc(JSON.stringify(task.diagnosticReport,null,2))}</pre></details>`:""}
  </details>`;
 }
 function render(){
@@ -312,6 +325,8 @@ function wire(el,s){
   else if(action==="single-tab-start"){const intervalMinutes=Number(el.querySelector("#tdw-single-tab-interval")?.value);await command("singleTabStart",{intervalMinutes});}
   else if(action==="use-chatgpt"){el.style.display="none";const toggle=el.ownerDocument.getElementById("titan-dev-workforce-toggle");if(toggle)toggle.style.display="block"}
   else if(action==="single-tab-pause")await command("singleTabPause",{reason:"sidepanel"});
+  else if(action==="single-tab-export"){await downloadRunnerDiagnostics();lastRunnerNotice="Diagnostic download requested.";render()}
+  else if(action==="single-tab-reconcile"){const r=await command("singleTabReconcile");lastRunnerNotice=r.result?.action==="subtask-ui-acceptance-recovered"?"Delivery confirmed. Resume with Start if tasks remain.":r.result?.reason==="NO_DELIVERY_EVIDENCE"?"No matching delivery evidence. Runner remains paused; no prompt was sent.":"Reconciliation held: "+(r.result?.reason||"unknown");render()}
   else if(action==="single-tab-clear"){if(confirm("Clear the single-tab plan and history?"))await command("singleTabClear")}
   else if(action==="rotate-conversation"){if(confirm("Rotate "+agent+" to a fresh conversation using a compact checkpoint?"))await command("rotateConversation",{id:agent,createIfMissing:true,active:false})}
   else if(action==="discover")await discoverConversations();
