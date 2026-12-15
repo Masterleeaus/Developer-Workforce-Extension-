@@ -20,7 +20,7 @@ observation={assistantCount:2,generating:false,lastText:JSON.stringify(batch),la
 assert.equal((await pump.tick()).action,"plan-accepted");assert.equal(pump.status().subtasks.length,10);
 now+=120_000;assert.equal((await pump.tick()).action,"subtask-ui-accepted");assert.equal(sent.length,2);
 observation={assistantCount:2,generating:true,lastText:"",lastUserText:"Fix the login bug"};now+=120_000;
-assert.equal((await pump.tick()).action,"subtask-ui-accepted");assert.equal(pump.status().subtasks[0].status,"accepted_by_ui");assert.equal(pump.status().subtasks[1].status,"accepted_by_ui");assert.equal(sent.length,3);
+assert.equal((await pump.tick()).reason,"CONVERSATION_BUSY");assert.equal(pump.status().subtasks[0].status,"accepted_by_ui");assert.equal(pump.status().subtasks[1].status,"queued");assert.equal(sent.length,2);assert.equal(pump.status().retryPasses,0);assert.equal(pump.status().timeline.at(-1).event,"deferred");
 const status=pump.status();await assert.rejects(()=>pump.bind({key:"https://chatgpt.com/c/other",tabId:8}),/Pause/);
 await pump.pause();await pump.bind({key:"https://chatgpt.com/c/other",tabId:8});
 assert.equal(pump.status().conversation.key,"https://chatgpt.com/c/other");
@@ -55,7 +55,7 @@ const retryState=initialSingleTabTaskState();
 Object.assign(retryState,{enabled:true,phase:"waiting_delivery",conversation:{key:"chatgpt-extension-tab:42",tabId:42,windowId:2,url:"https://github.com/acme/repo/issues/7"},intervalMinutes:1,missionText:"Implement feature",sourceUserFingerprint:"u123",nextRunAt:retryNow,nextDeliveryAt:retryNow,subtasks:parseTenTaskBatch(JSON.stringify(batch))});
 const retryPump=new TitanSingleTabTaskPump({state:{singleTabTaskPump:retryState},conversationService:{
   assertConversation:async()=>true,
-  observe:async()=>({assistantCount:2,userCount:2,generating:true,composerReady:true,composerTag:"DIV",composerId:"prompt-textarea",composerDisabled:false,sendButtonFound:true,sendButtonDisabled:true,sendButtonLabel:"Send",lastText:"working",lastUserText:"task",lastUserTextLength:4,lastAssistantTextLength:7,pageOrigin:"chrome-extension://chatgpt",pagePath:"/sidepanel",documentReadyState:"complete",visibilityState:"visible",userAgent:"Chrome test",language:"en"}),
+  observe:async()=>({assistantCount:2,userCount:2,generating:false,composerReady:true,composerTag:"DIV",composerId:"prompt-textarea",composerDisabled:false,sendButtonFound:true,sendButtonDisabled:true,sendButtonLabel:"Send",lastText:"working",lastUserText:"task",lastUserTextLength:4,lastAssistantTextLength:7,pageOrigin:"chrome-extension://chatgpt",pagePath:"/sidepanel",documentReadyState:"complete",visibilityState:"visible",userAgent:"Chrome test",language:"en"}),
   send:async()=>{sendAttempts++;const error=new Error("composer busy");error.code="PANEL_SEND_UNCONFIRMED";throw error},
   sleepTab:async()=>{sleepCalls++;return {attempted:true,success:true}}
 },clock:()=>retryNow,save:async()=>{}});
@@ -68,12 +68,12 @@ for(let pass=1;pass<=5;pass++){
   else assert.equal(result.action,"sleep-and-diagnostic");
 }
 assert.equal(sendAttempts,6,"initial attempt plus five retry passes");
-assert.equal(sleepCalls,1);
+assert.equal(sleepCalls,0);
 assert.equal(retryPump.status().enabled,false);
-assert.equal(retryPump.status().phase,"sleep_after_retry_failures");
+assert.equal(retryPump.status().phase,"send_uncertain");
 assert.equal(retryPump.status().diagnosticReport.retry.failedRetryPasses,5);
-assert.equal(retryPump.status().diagnosticReport.classification,"composer_busy_or_queue_unsupported");
-assert.equal(retryPump.status().diagnosticReport.sleep.success,true);
+assert.equal(retryPump.status().diagnosticReport.classification,"chatgpt_ui_send_failure");
+assert.equal(retryPump.status().diagnosticReport.sleep.success,false);
 assert.equal(retryPump.status().diagnosticReport.probe.lastUserText,undefined,"diagnostics omit conversation text");
 
 
@@ -93,7 +93,7 @@ globalThis.document={
   querySelectorAll(selector){if(selector.includes('author-role="assistant"'))return [];if(selector.includes('author-role="user"'))return userMessages.map(text=>({innerText:text}));return []},
   execCommand(command,_ui,value){if(command==="insertText")composerText=value;return true}
 };
-assert.equal(await sendPrompt("scheduled hard send"),true,"active generation does not block a UI-accepted send");
+assert.equal(await sendPrompt("scheduled hard send"),true,"explicit matching user message confirms UI acceptance");
 assert.equal(acceptedClicks,1);
 buttonDisabled=true;
 assert.equal(await sendPrompt("blocked submission"),false,"a disabled composer is not reported as sent");
@@ -104,3 +104,12 @@ if(previousKeyboardEvent===undefined)delete globalThis.KeyboardEvent;else global
 
 console.log("Single-tab task pump tests PASS");
 
+
+// Restart after an ambiguous dispatch must not submit again.
+{
+ const s=initialSingleTabTaskState();
+ Object.assign(s,{enabled:true,phase:"waiting_delivery",conversation,nextRunAt:1,nextDeliveryAt:1,subtasks:parseTenTaskBatch(JSON.stringify(batch)),sourceUserFingerprint:"restart"});
+ s.subtasks[0].status="send_attempted";let sends=0;
+ const recovered=new TitanSingleTabTaskPump({state:{singleTabTaskPump:s},clock:()=>1000,conversationService:{assertConversation:async()=>true,observe:async()=>({generating:false,lastUserText:"unrelated"}),send:async()=>{sends++;return {ok:true}}}});
+ assert.equal((await recovered.tick()).reason,"INTERRUPTED_SUBMISSION");assert.equal(sends,0);assert.equal(recovered.status().enabled,false);
+}
