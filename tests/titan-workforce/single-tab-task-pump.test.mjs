@@ -143,3 +143,22 @@ console.log("Single-tab task pump tests PASS");
  assert(runner.status().timeline.length<=200);
  console.log("Ten-pass busy/restart regression PASS (10 distinct submissions, 70 busy deferrals)");
 }
+
+// Reconciliation advances only on matching delivery evidence; exports omit sensitive fields.
+{
+ const s=initialSingleTabTaskState();
+ Object.assign(s,{enabled:false,phase:"send_uncertain",conversation:{...conversation,url:"https://chatgpt.com/c/private-secret"},subtasks:parseTenTaskBatch(JSON.stringify(batch)),sourceUserFingerprint:"reconcile",missionText:"PRIVATE_PROMPT_SECRET",lastError:{code:"SEND_UNCERTAIN",message:"PRIVATE_ERROR_SECRET"},timeline:[{event:"deferred",phase:"send_uncertain",reason:"CONVERSATION_BUSY",probe:{lastUserText:"PRIVATE_PROBE_SECRET",composerReady:true}}]});
+ s.subtasks[0].status="send_attempted";let observed="unrelated",sends=0;
+ const root={singleTabTaskPump:s,runtimeFailures:[{stage:"workforce",code:"RUNTIME_FAILURE",message:"PRIVATE_RUNTIME_SECRET"}]};
+ const runner=new TitanSingleTabTaskPump({state:root,clock:()=>123456,conversationService:{assertConversation:async()=>true,observe:async()=>({lastUserText:observed}),send:async()=>{sends++;return {ok:true}}}});
+ assert.equal((await runner.reconcileSubmission()).reason,"NO_DELIVERY_EVIDENCE");assert.equal(runner.status().currentIndex,0);
+ observed="SEND KEY: reconcile/S10";assert.equal((await runner.reconcileSubmission()).reason,"NO_DELIVERY_EVIDENCE");
+ observed="TITAN SINGLE-TAB SUBTASK 1/10\nSEND KEY: reconcile/S1\nPRIVATE_PROMPT_SECRET";
+ assert.equal((await runner.reconcileSubmission()).action,"subtask-ui-acceptance-recovered");
+ assert.equal(runner.status().currentIndex,1);assert.equal(runner.status().enabled,false);assert.equal(runner.status().nextRunAt,null);assert.equal(sends,0);
+ assert.equal((await runner.reconcileSubmission()).reason,"RECONCILIATION_NOT_AVAILABLE");
+ const exported=runner.diagnosticExport(),json=JSON.stringify(exported);
+ assert.equal(exported.schemaVersion,1);assert.equal(exported.currentIndex,1);assert.equal(exported.runtimeFailures[0].code,"RUNTIME_FAILURE");
+ assert(!json.includes("PRIVATE_"));assert(!json.includes("private-secret"));assert(!json.includes("SEND KEY"));assert(!json.includes("Do task"));
+ console.log("Runner reconciliation and privacy export PASS");
+}
