@@ -5,6 +5,7 @@ on:
     paths:
       - ".github/workflows/package-extension.yml"
       - ".github/workflows/acceptance-certification.yml"
+      - "tests/titan-workforce/single-tab-task-pump.test.mjs"
       - "hehggadaopoacecdllhhajmbjkdcmajg/1.26.901.11451_0/**"
 permissions:
   contents: read
@@ -16,6 +17,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Verify single-tab runner endurance and recovery
+        run: node tests/titan-workforce/single-tab-task-pump.test.mjs
       - name: Run release acceptance certification
         run: node hehggadaopoacecdllhhajmbjkdcmajg/1.26.901.11451_0/tests/acceptance-certification.mjs
       - name: Upload acceptance certificate
