@@ -107,6 +107,53 @@ export class TitanSingleTabTaskPump{
     this.save=save;this.audit=audit;this.clock=clock;this.ticking=false;
   }
   status(){return clone(this.state)}
+  diagnosticExport(){
+    const s=this.state;
+    const numeric=v=>Number.isFinite(v)?v:null;
+    const code=v=>typeof v==="string"&&/^[A-Z0-9_-]{1,80}$/.test(v)?v:null;
+    const probe=p=>p?{
+      at:numeric(p.at),composerReady:!!p.composerReady,composerDisabled:!!p.composerDisabled,
+      sendButtonFound:!!p.sendButtonFound,sendButtonDisabled:!!p.sendButtonDisabled,
+      generating:!!p.generating,stopButtonFound:!!p.stopButtonFound,
+      userCount:numeric(p.userCount),assistantCount:numeric(p.assistantCount),
+      composerTextLength:numeric(p.composerTextLength),lastUserTextLength:numeric(p.lastUserTextLength),
+      lastAssistantTextLength:numeric(p.lastAssistantTextLength)
+    }:null;
+    const phases=new Set(["unbound","watching","awaiting_plan","waiting_delivery","retry_wait","send_uncertain","plan_send_uncertain","plan_invalid","conversation_lost","batch_dispatched","sleep_after_retry_failures"]);
+    const events=new Set(["started","paused","tick-start","deferred","tick-outcome","tick-error","submission-start","submission-confirmed","reconciliation-required","retry-exhausted","reconciliation-missing","reconciliation-confirmed"]);
+    const actions=new Set(["checked","waiting","held","idle","error","plan-requested","plan-accepted","subtask-ui-accepted","subtask-ui-acceptance-recovered","retry-scheduled","sleep-and-diagnostic","paused-for-review","batch-dispatched"]);
+    return {schemaVersion:1,exportedAt:this.clock(),extensionVersion:globalThis.chrome?.runtime?.getManifest?.().version||null,
+      phase:phases.has(s.phase)?s.phase:"unknown",enabled:!!s.enabled,currentIndex:numeric(s.currentIndex),total:s.subtasks?.length||0,
+      nextRunAt:numeric(s.nextRunAt),lastCheckAt:numeric(s.lastCheckAt),lastTickStartedAt:numeric(s.lastTickStartedAt),lastTickFinishedAt:numeric(s.lastTickFinishedAt),
+      retryPasses:numeric(s.retryPasses),maxRetryPasses:numeric(s.maxRetryPasses),
+      lastErrorCode:code(s.lastError?.code),probe:probe(s.lastProbeSummary),
+      timeline:(s.timeline||[]).slice(-200).map(e=>({at:numeric(e.at),event:events.has(e.event)?e.event:"unknown",phase:phases.has(e.phase)?e.phase:"unknown",index:numeric(e.index),enabled:!!e.enabled,nextRunAt:numeric(e.nextRunAt),retryPasses:numeric(e.retryPasses),scheduledAt:numeric(e.scheduledAt),lagMs:numeric(e.lagMs),action:actions.has(e.action)?e.action:null,reason:code(e.reason),code:code(e.code),recovered:!!e.recovered,probe:probe(e.probe)})),
+      runtimeFailures:(this.rootState.runtimeFailures||[]).slice(-100).map(e=>({at:numeric(e.at),stage:["workforce","single-tab","single-tab-alarm","maintenance"].includes(e.stage)?e.stage:"unknown",code:code(e.code)}))
+    };
+  }
+  async reconcileSubmission(){
+    if(this.ticking)return {action:"held",reason:"TICK_ALREADY_RUNNING"};
+    const s=this.state;
+    if(s.enabled||!["send_uncertain","sleep_after_retry_failures"].includes(s.phase)||!s.conversation)return {action:"held",reason:"RECONCILIATION_NOT_AVAILABLE"};
+    const index=s.retryTaskIndex??s.currentIndex;
+    const task=s.subtasks?.[index];
+    if(!task||index!==s.currentIndex||!["send_attempted","retry_pending"].includes(task.status))return {action:"held",reason:"RECONCILIATION_NOT_AVAILABLE"};
+    this.ticking=true;
+    try{
+      await this.conversationService.assertConversation(s.conversation);
+      const observation=await this.conversationService.observe(s.conversation);
+      if(this.state!==s||s.enabled)return {action:"held",reason:"STATE_CHANGED"};
+      const marker="SEND KEY: "+s.sourceUserFingerprint+"/"+task.id;
+      const text=String(observation?.lastUserText||"");
+      if(!text.split(/\r?\n/).includes(marker)){
+        this.trace("reconciliation-missing",{reason:"NO_DELIVERY_EVIDENCE"});
+        await this.save();return {action:"held",reason:"NO_DELIVERY_EVIDENCE"};
+      }
+      this.trace("reconciliation-confirmed",{recovered:true});
+      // Evidence only: never send from reconciliation. User explicitly resumes cadence afterwards.
+      return await this.acceptTaskSubmission(task,index+1,this.clock(),true);
+    }finally{this.ticking=false}
+  }
   trace(event,details={}){
     const s=this.state;
     const row={at:this.clock(),event,phase:s.phase,index:s.currentIndex,enabled:!!s.enabled,nextRunAt:s.nextRunAt??null,retryPasses:s.retryPasses||0,...details};
@@ -115,6 +162,7 @@ export class TitanSingleTabTaskPump{
     return row;
   }
   async bind(conversation,{intervalMinutes=this.state.intervalMinutes}={}){
+    if(this.ticking)throw new Error("Runner operation in progress");
     if(this.state.enabled)throw new Error("Pause the single-tab runner before rebinding its conversation");
     if(!conversation?.key||!Number.isSafeInteger(conversation.tabId))throw new Error("A ChatGPT conversation tab identity is required");
     await this.conversationService.assertConversation(conversation);
@@ -130,6 +178,7 @@ export class TitanSingleTabTaskPump{
     return this.status();
   }
   async start({intervalMinutes=this.state.intervalMinutes}={}){
+    if(this.ticking)throw new Error("Runner operation in progress");
     if(!this.state.conversation)throw new Error("Bind one ChatGPT conversation before starting");
     const interval=Math.max(1,Math.min(1440,Math.round(Number(intervalMinutes)||SINGLE_TAB_TASK_DEFAULTS.intervalMinutes)));
     await this.conversationService.assertConversation(this.state.conversation);
@@ -149,6 +198,7 @@ export class TitanSingleTabTaskPump{
     await this.save();return this.status();
   }
   async clear(){
+    if(this.ticking)throw new Error("Runner operation in progress");
     this.state=initialSingleTabTaskState();this.rootState.singleTabTaskPump=this.state;
     this.audit("single-tab-task-pump-cleared",{});await this.save();return this.status();
   }
@@ -319,7 +369,7 @@ export class TitanSingleTabTaskPump{
     this.state.retryPending=false;this.state.retryTaskIndex=null;this.state.retryPasses=0;this.state.retryNextAt=null;
     this.state.phase=this.state.currentIndex>=this.state.subtasks.length?"batch_dispatched":"waiting_delivery";
     this.state.nextDeliveryAt=this.state.phase==="waiting_delivery"?now+this.state.intervalMinutes*60000:null;
-    this.state.nextRunAt=this.state.phase==="waiting_delivery"?this.state.nextDeliveryAt:now+this.state.intervalMinutes*60000;
+    this.state.nextRunAt=this.state.enabled&&this.state.phase==="waiting_delivery"?this.state.nextDeliveryAt:null;
     if(this.state.phase==="batch_dispatched"){this.state.enabled=false;this.state.nextRunAt=null;}
     this.trace("submission-confirmed",{subtaskId:task.id,recovered});
     this.state.lastError=null;
