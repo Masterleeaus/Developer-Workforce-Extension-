@@ -113,3 +113,33 @@ console.log("Single-tab task pump tests PASS");
  const recovered=new TitanSingleTabTaskPump({state:{singleTabTaskPump:s},clock:()=>1000,conversationService:{assertConversation:async()=>true,observe:async()=>({generating:false,lastUserText:"unrelated"}),send:async()=>{sends++;return {ok:true}}}});
  assert.equal((await recovered.tick()).reason,"INTERRUPTED_SUBMISSION");assert.equal(sends,0);assert.equal(recovered.status().enabled,false);
 }
+
+// Complete ten submissions across busy periods and persisted worker replacement.
+{
+ let time=60000, busy=false, persisted=null;
+ const sentKeys=[];
+ const state=initialSingleTabTaskState();
+ Object.assign(state,{enabled:true,phase:"waiting_delivery",conversation,intervalMinutes:1,nextRunAt:time,nextDeliveryAt:time,subtasks:parseTenTaskBatch(JSON.stringify(batch)),sourceUserFingerprint:"ten-pass"});
+ let root={singleTabTaskPump:state};
+ const service={assertConversation:async()=>true,observe:async()=>({generating:busy,composerReady:true,lastUserText:""}),send:async x=>{assert(!busy);sentKeys.push(x.idempotencyKey);return {ok:true}}};
+ const make=()=>new TitanSingleTabTaskPump({state:root,conversationService:service,clock:()=>time,save:async()=>{persisted=JSON.parse(JSON.stringify(root))}});
+ let runner=make();
+ for(let i=0;i<10;i++){
+  busy=true;
+  for(let j=0;j<7;j++){
+   time=runner.status().nextRunAt;
+   assert.equal((await runner.tick()).reason,"CONVERSATION_BUSY");
+   assert.equal(runner.status().currentIndex,i);
+   assert.equal(runner.status().retryPasses,0);
+  }
+  busy=false;time=runner.status().nextRunAt;
+  assert.equal((await runner.tick()).action,"subtask-ui-accepted");
+  assert.equal(runner.status().currentIndex,i+1);
+  if(i===3){root=JSON.parse(JSON.stringify(persisted));runner=make();assert.equal(runner.status().currentIndex,4);}
+ }
+ assert.equal(sentKeys.length,10);assert.equal(new Set(sentKeys).size,10);
+ assert.equal(runner.status().phase,"batch_dispatched");assert.equal(runner.status().enabled,false);
+ assert.equal((await runner.tick()).reason,"NOT_RUNNING");assert.equal(sentKeys.length,10);
+ assert(runner.status().timeline.length<=200);
+ console.log("Ten-pass busy/restart regression PASS (10 distinct submissions, 70 busy deferrals)");
+}
