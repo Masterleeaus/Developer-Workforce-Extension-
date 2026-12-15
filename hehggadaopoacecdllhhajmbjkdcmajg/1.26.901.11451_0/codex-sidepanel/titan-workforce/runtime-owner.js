@@ -133,6 +133,8 @@ export class TitanRuntimeOwner{
    }
    case "singleTabStart": result=await api.singleTabTasks.start({intervalMinutes:payload.intervalMinutes});await this.ensureSingleTabAlarm(api);await api.save();break;
    case "singleTabPause": result=await api.singleTabTasks.pause(payload.reason||"manual");await this.ensureSingleTabAlarm(api);break;
+   case "singleTabDiagnosticExport": result=api.singleTabTasks.diagnosticExport();break;
+   case "singleTabReconcile": result=await api.singleTabTasks.reconcileSubmission();await this.ensureSingleTabAlarm(api);break;
    case "singleTabClear": result=await api.singleTabTasks.clear();await this.ensureSingleTabAlarm(api);break;
    case "discoverConversations":{
     const tabs=this.tabs?.query?await this.tabs.query({}):[];
