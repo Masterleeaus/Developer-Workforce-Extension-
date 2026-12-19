@@ -1,4 +1,5 @@
 import {WORKFORCE_SCHEMA_VERSION,SLOT_IDS,SLOT_CLASS,SLOT_SQUAD} from "./constants.js";
+import {createSmartFlow} from "./smartflow.js";
 const now=()=>Date.now();
 const plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x);
 const clone=x=>x==null?x:JSON.parse(JSON.stringify(x));
@@ -26,7 +27,7 @@ export function createAgentSlot(id){
  return {id,executionClass:SLOT_CLASS[id],squad:SLOT_SQUAD[id]||null,status:"idle",missionId:null,profileIds:[],conversation:null,health:"unknown",control:createAgentControlState(),createdAt:now(),updatedAt:now()};
 }
 export function createWorkforceState(){
- return {schemaVersion:WORKFORCE_SCHEMA_VERSION,agents:Object.fromEntries(SLOT_IDS.map(id=>[id,createAgentSlot(id)])),missions:{},squads:{A:{status:"idle"},B:{status:"idle"}},controls:{armed:false,emergencyStop:false,requiresReconciliation:false,lastEmergencyAt:null},provenance:{},createdAt:now(),updatedAt:now()};
+ return {schemaVersion:WORKFORCE_SCHEMA_VERSION,agents:Object.fromEntries(SLOT_IDS.map(id=>[id,createAgentSlot(id)])),missions:{},missionCheckpoints:{},squads:{A:{status:"idle"},B:{status:"idle"}},controls:{armed:false,emergencyStop:false,requiresReconciliation:false,lastEmergencyAt:null},provenance:{},createdAt:now(),updatedAt:now()};
 }
 
 function rawRecoverySnapshot(raw){
@@ -43,7 +44,7 @@ function normalizeMissionMap(raw,issues){
  const out={};
  for(const [id,value] of Object.entries(raw)){
   if(!plain(value)){repairIssue(issues,"MALFORMED_MISSION",{missionId:id},true);continue}
-  const mission={...value,id:value.id||id};
+  const mission={...value,id:value.id||id,smartFlow:createSmartFlow(value.smartFlow||value.smart_flow||{primitive:value.primitive},value.status||"queued")};
   if(mission.id!==id){repairIssue(issues,"MISSION_ID_MISMATCH",{key:id,storedId:mission.id},true);mission.id=id}
   if(mission.assignedAgent!=null&&(!SLOT_IDS.includes(mission.assignedAgent))){
    repairIssue(issues,"INVALID_ASSIGNED_AGENT",{missionId:id,assignedAgent:mission.assignedAgent},true);mission.assignedAgent=null;
@@ -144,6 +145,7 @@ export function normalizeWorkforceState(raw={}){
  if(orphanedAgentIds.length)repairIssue(issues,"ORPHANED_AGENT_SLOTS",{slotIds:orphanedAgentIds},true);
 
  next.missions=normalizeMissionMap(source.missions,issues);
+ next.missionCheckpoints=plain(source.missionCheckpoints)?source.missionCheckpoints:{};
  const rawSquads=plain(source.squads)?source.squads:{};
  if(!plain(source.squads))repairIssue(issues,"MISSING_OR_MALFORMED_SQUADS",{},false);
  next.squads={
@@ -207,3 +209,4 @@ export function validateWorkforceStateDetailed(s){
  return {ok:errors.length===0,errors};
 }
 export function validateWorkforceState(s){return validateWorkforceStateDetailed(s).ok}
+

@@ -121,7 +121,13 @@ const facade={
  },
  missions:{
   list:()=>clone(snapshot?.missions||[]),
-  upsert:mission=>command("missionUpsert",{mission})
+   upsert:mission=>command("missionUpsert",{mission}),
+   recordEvidence:(id,evidence)=>command("missionEvidence",{id,evidence}),
+   markOutcomeUncertain:(id,details)=>command("missionOutcomeUncertain",{id,...details}),
+   setRole:(id,role,binding)=>command("missionRole",{id,role,binding}),
+   setSmartFlowState:(id,state,options)=>command("missionSmartFlowState",{id,state,...(options||{})}),
+   checkpoint:(id,options)=>command("missionCheckpoint",{id,...(options||{})}),
+   resume:id=>command("missionResume",{id})
  },
  services:{status:()=>clone(snapshot?.services||{})},
  mcp:{status:()=>clone(snapshot?.mcp||{count:0,online:0,tools:0})},
@@ -232,7 +238,7 @@ function renderStatusBlock(){
 function renderMissionOperations(){
  const missions=[...(snapshot?.missions||[])].sort((a,b)=>String(a.priority||"P9").localeCompare(String(b.priority||"P9"))||String(a.id).localeCompare(String(b.id)));
  const raw=snapshot?.state?.approvals||[],approvals=Array.isArray(raw)?raw:Object.values(raw),pending=approvals.filter(x=>x&&["pending","requested"].includes(String(x.status||"pending").toLowerCase()));
- const rows=missions.map(m=>{const scope=[...(m.scopePaths||m.scope_paths||[])],verification=m.verification||snapshot?.state?.verification?.[m.id]||null,gates=verification?.gates?Object.entries(verification.gates).map(([k,v])=>k+":"+String(v?.status||"pending")).join(" · "):"—",reason=m.statusReason||m.blocker||"";return `<div class="mission-row"><b>${esc(m.id)}</b> · ${esc(m.title||"")}<br><span class="muted">${esc(missionStage(m.status))} · ${esc(m.status||"unknown")} · agent ${esc(m.assignedAgent||"—")}${reason?" · "+esc(reason):""}</span><br><span class="muted">Scope: ${esc(scope.join(", ")||"—")} · Git/CI/runtime/acceptance: ${esc(gates)}</span></div>`}).join("");
+  const rows=missions.map(m=>{const scope=[...(m.scopePaths||m.scope_paths||[])],verification=m.verification||snapshot?.state?.verification?.[m.id]||null,gates=verification?.gates?Object.entries(verification.gates).map(([k,v])=>k+":"+String(v?.status||"pending")).join(" · "):"—",reason=m.statusReason||m.blocker||"",flow=m.smartFlow||{},evidence=(flow.evidence||[]).map(x=>x.kind).filter(Boolean),uncertain=flow.state==="uncertain"?` · ${esc(flow.uncertainty?.code||"OUTCOME_UNCERTAIN")}`:"",needsPerson=flow.state==="uncertain"||flow.state==="needs-person";return `<div class="mission-row"><b>${esc(m.id)}</b> · ${esc(m.title||"")}<br><span class="muted">${esc(missionStage(m.status))} · ${esc(m.status||"unknown")} · SmartFlow ${esc(flow.state||"queued")}${uncertain}${needsPerson?" · Needs person":""} · agent ${esc(m.assignedAgent||"—")}${reason?" · "+esc(reason):""}</span><br><span class="muted">Scope: ${esc(scope.join(", ")||"—")} · Evidence: ${esc(evidence.join(" → ")||"none")} · Git/CI/runtime/acceptance: ${esc(gates)}</span>${flow.continuation?.next?`<br><span class="muted">Next: ${esc(flow.continuation.next)}</span>`:""}</div>`}).join("");
  return `<details open><summary><b>Mission queue, approvals, scope & evidence</b> · ${missions.length} missions · ${pending.length} approvals</summary><div class="mission-list">${rows||"<span class=\"muted\">No missions</span>"}</div></details>`;
 }
 function renderPreflight(){
@@ -299,3 +305,4 @@ chrome.runtime.onMessage.addListener(message=>{
 refresh();
 timer=setInterval(refresh,5000);
 window.addEventListener("pagehide",()=>{if(timer)clearInterval(timer)},{once:true});
+
