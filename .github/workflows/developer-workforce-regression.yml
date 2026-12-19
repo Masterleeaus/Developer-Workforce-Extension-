@@ -45,6 +45,8 @@ jobs:
         run: node hehggadaopoacecdllhhajmbjkdcmajg/1.26.901.11451_0/codex-sidepanel/titan-workforce/repository-intelligence.test.mjs
       - name: Mission and context compiler
         run: node hehggadaopoacecdllhhajmbjkdcmajg/1.26.901.11451_0/codex-sidepanel/titan-workforce/mission-context-compiler.test.mjs
+      - name: SmartFlow foundation
+        run: node hehggadaopoacecdllhhajmbjkdcmajg/1.26.901.11451_0/codex-sidepanel/titan-workforce/smartflow-foundation.test.mjs
       - name: Usage governor
         run: node hehggadaopoacecdllhhajmbjkdcmajg/1.26.901.11451_0/codex-sidepanel/titan-workforce/usage-governor.test.mjs
       - name: Native Work Codex Orchestrator runtime
@@ -83,3 +85,4 @@ jobs:
           if 'titan-5x5-selftest.js' in html: raise SystemExit("Legacy 5x5 self-test must not be active in v4 side panel")
           print("side-panel references PASS")
           PY
+
