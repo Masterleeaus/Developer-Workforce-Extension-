@@ -136,6 +136,12 @@ export class TitanRuntimeOwner{
    case "singleTabDiagnosticExport": result=api.singleTabTasks.diagnosticExport();break;
    case "singleTabReconcile": result=await api.singleTabTasks.reconcileSubmission();await this.ensureSingleTabAlarm(api);break;
    case "singleTabClear": result=await api.singleTabTasks.clear();await this.ensureSingleTabAlarm(api);break;
+   case "missionEvidence": result=api.missions.recordEvidence(payload.id||payload.missionId,payload.evidence||payload);await api.save();break;
+   case "missionOutcomeUncertain": result=api.missions.markOutcomeUncertain(payload.id||payload.missionId,payload);await api.save();break;
+   case "missionRole": result=api.missions.setRole(payload.id||payload.missionId,payload.role,payload.binding);await api.save();break;
+   case "missionSmartFlowState": result=api.missions.setSmartFlowState(payload.id||payload.missionId,payload.state,payload);await api.save();break;
+   case "missionCheckpoint": result=api.missions.checkpoint(payload.id||payload.missionId,payload);await api.save();break;
+   case "missionResume": result=api.missions.resume(payload.id||payload.missionId);break;
    case "discoverConversations":{
     const tabs=this.tabs?.query?await this.tabs.query({}):[];
     result=tabs.map(conversationCandidate).filter(Boolean).sort((a,b)=>Number(b.active)-Number(a.active)||a.title.localeCompare(b.title));
@@ -190,4 +196,5 @@ export class TitanRuntimeOwner{
   this.tickPromise=null;
  }
 }
+
 
