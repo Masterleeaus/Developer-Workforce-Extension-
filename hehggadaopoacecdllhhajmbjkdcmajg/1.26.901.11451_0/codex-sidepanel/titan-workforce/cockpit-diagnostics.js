@@ -93,7 +93,7 @@ export function buildCockpitDiagnostics(api){
   uncertain:m.smartFlow?.state==="uncertain"?clone(m.smartFlow.uncertainty):null,
   needsPerson:m.smartFlow?.state==="uncertain"||m.smartFlow?.state==="needs-person",
   continuation:clone(m.smartFlow?.continuation||null),
-  evidenceCounts:Object.fromEntries((m.smartFlow?.evidence||[]).reduce((counts,e)=>{counts[e.kind]=(counts[e.kind]||0)+1;return counts},{}))
+  evidenceCounts:(m.smartFlow?.evidence||[]).reduce((counts,e)=>{counts[e.kind]=(counts[e.kind]||0)+1;return counts},{})
  }));
  return {
   at:Date.now(),
