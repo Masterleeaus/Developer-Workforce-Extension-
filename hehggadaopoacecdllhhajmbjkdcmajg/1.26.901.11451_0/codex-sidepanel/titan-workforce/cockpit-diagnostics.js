@@ -88,6 +88,13 @@ export function buildCockpitDiagnostics(api){
   return base;
  });
  const backlog=verificationBacklog(state);
+ const missionSummary=missions.map(m=>({
+  id:m.id,title:m.title||"",status:m.status||null,smartFlowState:m.smartFlow?.state||null,
+  uncertain:m.smartFlow?.state==="uncertain"?clone(m.smartFlow.uncertainty):null,
+  needsPerson:m.smartFlow?.state==="uncertain"||m.smartFlow?.state==="needs-person",
+  continuation:clone(m.smartFlow?.continuation||null),
+  evidenceCounts:(m.smartFlow?.evidence||[]).reduce((counts,e)=>{counts[e.kind]=(counts[e.kind]||0)+1;return counts},{})
+ }));
  return {
   at:Date.now(),
   owner:"background-service-worker",
@@ -108,8 +115,10 @@ export function buildCockpitDiagnostics(api){
    codexSource:services.codex?.source||null
   },
   verification:{backlog,count:backlog.length},
+  missions:missionSummary,
   mergePressure:clone(api?.mergeController?.state||state?.lifecycle?.mergePressure||null),
   lifecycle:clone(state?.lifecycle||null),
   usage:clone(api?.usageGovernor?.status?.()||null)
  };
 }
+

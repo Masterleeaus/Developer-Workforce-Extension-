@@ -5,6 +5,7 @@ export * from "./registry.js";
 export * from "./controller.js";
 export * from "./mission-contract.js";
 export * from "./mission-control.js";
+export * from "./smartflow.js";
 export * from "./scope-locks.js";
 export * from "./provenance.js";
 export * from "./execution-services.js";
@@ -40,3 +41,4 @@ export * from "./git-mission-substrate.js";
 
 export * from "./extension-diagnostics.js";
 export * from "./work-codex-runtime.js";
+
